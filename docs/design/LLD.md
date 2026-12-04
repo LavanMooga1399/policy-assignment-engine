@@ -95,12 +95,16 @@ create table audit_events (
 create index on audit_events (company_id, employee_id, seq desc);
 create index on audit_events (company_id, rule_id, seq desc);
 
+create table idempotency_keys (company_id uuid, key text, method text, path text, body_hash text not null,
+  status int not null, response jsonb not null, created_at timestamptz default now(),
+  primary key (company_id, method, path, key));   -- purged after 24h
+
 create table outbox (id bigserial primary key, company_id uuid, topic text, payload jsonb, created_at timestamptz default now(), published_at timestamptz);
 ```
 A command writes its source row(s), its audit event and the work-queue entry in **one transaction**; the reconciler writes segments, assignment audit events and outbox rows in one transaction per employee, holding a per-employee advisory lock so two reconciles of the same person can't interleave.
 
 ## API
-Base path `/api`. Bodies are JSON and validated with zod (unknown fields rejected; 400 with details). Writes take an `x-actor` header for the audit log. Errors: `{ "error": { "code", "message", "details?" } }` with 400 / 404 / 409.
+Base path `/api`. Bodies are JSON and validated with zod (unknown fields rejected; 400 with details). Headers: `x-actor` (audit), `Idempotency-Key` (writes; replays return `idempotent-replay: true`), `x-request-id` (echoed; generated if absent). Errors: `{ "error": { "code", "message", "details?" } }` with 400 / 404 / 409 (`conflict`, `stale_version` + `currentVersion`, `idempotency_mismatch`). Write responses are `{ event, affected, warnings }`; previews `{ affected, warnings }`.
 
 | Method | Path | Request | Response |
 |---|---|---|---|
@@ -109,17 +113,21 @@ Base path `/api`. Bodies are JSON and validated with zod (unknown fields rejecte
 | GET | `/employees/:id/assignments/:typeKey/explain?asOf=` | — | `{ summary: string[], assigned[] (with conditionTrace), shadowed[], excluded[], ruleHistory[] }` |
 | GET | `/employees/:id/timeline` | — | `AssignmentSegment[]` |
 | POST | `/employees` · `/employees/preview` | `{ id, name, startDate, attributes }` | `201 { event, affected }` · `{ affected }` |
-| PATCH | `/employees/:id/attributes` | `{ effectiveFrom, changes: Partial<attributes> }` | `{ event, affected }` |
+| PATCH | `/employees/:id/attributes` | `{ effectiveFrom, expectedVersion, changes: Partial<attributes> }` | `{ event, affected }` |
 | POST | `/employees/:id/attributes/preview` | same | `{ affected }` |
-| GET | `/rules` · `/rules/:id` | — | all versions · `{ ruleId, versions[] }` |
+| GET | `/rules?asOf=` · `/rules/:id` | — | one row per rule (version in force, plain-language condition, match count, state) · `{ ruleId, versions[] }` |
 | POST | `/rules` · `/rules/preview` | `{ id, name, policyId, condition, priority?, kind?, effect?, description?, effectiveFrom }` | `201 { event, affected }` · `{ affected }` |
-| PUT | `/rules/:id` · POST `/rules/:id/preview` | same without `id` | `{ event, affected }` · `{ affected }` |
-| POST | `/rules/:id/retire` (+ `/preview`) | `{ effectiveFrom }` | `{ event, affected }` |
+| PUT | `/rules/:id` · POST `/rules/:id/preview` | same without `id`, plus `expectedVersion` | `{ event, affected, warnings }` |
+| POST | `/rules/:id/retire` (+ `/preview`) | `{ effectiveFrom, expectedVersion }` | `{ event, affected }` |
 | POST | `/groups/:id/members` (+ `/preview`) | `{ employeeId, from, to? }` | `{ event, affected }` |
 | POST | `/groups/:id/members/:employeeId/end` (+ `/preview`) | `{ to }` | `{ event, affected }` |
 | POST | `/reconcile` | — | `{ affected }` (repairs drift; idempotent) |
-| GET | `/audit?employeeId=&ruleId=&limit=` | — | `AuditEvent[]` newest first |
-| GET | `/policy-types` · `/policies` · `/groups` · `/employees` · `/employees/:id` | — | catalog |
+| GET | `/audit?employeeId=&ruleId=&type=&before=&limit=` | — | `{ items: AuditEvent[], nextCursor }` newest first |
+| GET | `/events?after=&limit=` | — | `{ items, nextCursor }` assignment changes oldest first (downstream feed) |
+| GET | `/employees?asOf=&q=&department=&limit=&cursor=` · `/employees/:id?asOf=` | — | `{ items, total, nextCursor }` · profile with reports and groups |
+| GET | `/policies?asOf=` · `/policies/:id/holders?asOf=` | — | catalog with holder counts · who holds P on D |
+| GET | `/overview?asOf=&days=` | — | counts, upcoming starts/ends, new starters, missing required policies |
+| GET | `/meta` · `/policy-types` · `/groups` | — | reference data for the app |
 
 Key shapes (full types in `src/domain/types.ts`):
 ```ts

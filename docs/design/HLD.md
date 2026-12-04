@@ -25,7 +25,8 @@ Every loser is kept as `shadowed` with a sentence built from the same comparison
 
 ## Components
 See `ARCHITECTURE.md` for the diagram.
-- **Admin API (Hono)** — rule, employee and group commands, each with a `/preview` twin; resolve / explain / timeline / audit reads.
+- **Admin app (React)** — overview, employees + new-hire preview, employee profile (policies + Why?, timeline, history, edit with impact preview), rule builder with impact preview, policy holders, audit log.
+- **Admin API (Hono)** — rule, employee and group commands, each with a `/preview` twin; resolve / explain / timeline / audit / change-feed reads. Middleware adds request ids, JSON logs and idempotent retries.
 - **Domain core (pure)** — condition evaluator, resolver, change-point finder, timeline builder, timeline diff. No I/O, no clock: trivially testable and reusable in a worker, the API, or a batch job.
 - **Command service** — validates and applies a change, works out *who could be affected*, writes the audit event, triggers reconcile.
 - **Reconciler** — for each affected employee: rebuild timeline → diff with stored → save → one audit event per change (linked to the cause) → outbox event for downstream systems.
@@ -34,10 +35,16 @@ See `ARCHITECTURE.md` for the diagram.
 ## How a change flows
 1. Admin edits something (e.g. Bob moves CA → NY effective 2027-01-01). The UI first calls `…/preview`: the same command runs on a copy of the data and returns the exact diff. Nothing is saved.
 2. On save, the command service appends a new attribute version and an audit event (`#115 Changed state…`).
-3. It computes the affected set: Bob, plus his old and new managers (their `directReports` may change). Rule edits affect the company's population; group edits affect the member.
+3. It computes the affected set: Bob, plus his old and new managers (their `directReports` may change). For a rule edit, only employees that some version of the rule could match on or after the effective date (checked at their change points, without rebuilding timelines). For group edits, the member.
 4. The reconciler rebuilds each affected timeline and diffs it: *CA Meal Break now ends 2027-01-01; Sick-CA ends 2027-01-01; Sick-Standard added from 2027-01-01*. Each change is audited with `causeSeq = 115` and (in production) published to an outbox for payroll / IT / LMS.
 
 **Why no nightly job for tenure?** Change points include every date a tenure threshold in any rule is crossed (`startDate + threshold`). The timeline already contains Bob's switch to Vacation Plus on 2027-02-10. Future-dated relocations and rule versions work the same way. Downstream systems that need to act *on the day* subscribe to segment start/end dates (a cheap "segments starting today" query).
+
+## Safe under real use
+- **Two admins, one rule:** edits carry `expectedVersion`; a stale edit gets 409 `stale_version` and the UI asks to reload instead of overwriting.
+- **Retries:** writes accept `Idempotency-Key`; a retried request returns the first response and writes nothing twice.
+- **Ties:** saving a rule that ties on priority with another rule for a one-per-employee type returns a warning shown before Save.
+- **Downstream:** `GET /events?after=<cursor>` is the change feed (outbox) for payroll, IT and LMS: every assignment change, in order.
 
 ## Correctness over time
 - **Single source of truth:** rules + facts. Segments are a cache that can always be rebuilt; `POST /reconcile` repairs drift and is idempotent (a second run emits nothing).
@@ -56,7 +63,7 @@ See `ARCHITECTURE.md` for the diagram.
 
 ## Scale and tradeoffs
 - Reads (`what does X have today?`, `who has policy P?`) dominate and hit indexed segments. Writes are rare but fan out: a rule edit can touch a whole company. Reconcile is per-employee and independent, so it shards trivially by `(company, employee)` across queue workers.
-- **Rule-change fan-out:** the prototype reconciles every employee. In production, a rule edit first evaluates old ∪ new conditions over the company's current snapshot (cheap, in memory, ~10k employees) and only reconciles employees whose result can change.
+- **Rule-change fan-out:** a rule edit only reconciles employees that any version of the rule can match on or after the effective date; everyone else is skipped. Direct-report counts come from a manager index, not a company scan.
 - **Why not a rules engine / graph DB?** Conditions are small boolean trees over a few dozen attributes; a 100-line evaluator is easier to explain, test and keep deterministic. Assignment data is relational (employee × policy × date range) and needs range queries, so PostgreSQL with `daterange` + exclusion constraints fits.
 - **Why materialize at all instead of resolving on read?** Downstream systems need "who has P" and change events; computing on read cannot emit events or answer reverse queries efficiently. We still resolve on read for explanations.
-- **Known limits of the prototype:** in-memory store; synchronous reconcile in the request; full-timeline rebuild rather than from the earliest changed date; single company.
+- **Known limits of the prototype:** in-memory store (resets on restart, idempotency keys never expire); reconcile runs in the request rather than on queue workers; full-timeline rebuild rather than from the earliest changed date; single company; no authentication.

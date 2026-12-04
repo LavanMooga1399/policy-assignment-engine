@@ -3,27 +3,35 @@
   "version": "1.0.0",
   "description": "Policy assignment engine: define rules, resolve policies per employee and date, reconcile on change.",
   "scripts": {
-    "start": "tsx src/server.ts",
+    "start": "npm run build:web && tsx src/server.ts",
     "dev": "tsx watch src/server.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts",
     "demo": "tsx scripts/demo.ts",
     "test": "vitest run",
-    "typecheck": "tsc"
+    "typecheck": "tsc && tsc -p web"
   },
   "author": "",
   "license": "ISC",
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "hono": "^4.13.23",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "vite": "^8.4.1",
     "vitest": "^5.1.2"
   },
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=20.19"
   }
 }

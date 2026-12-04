@@ -8,17 +8,30 @@ Define who gets which policy (pay schedules, time off, apps, trainings, benefits
 - **Development recording:** _[link]_
 
 ## Run it
-Requires Node 20+.
+Requires Node 20.19+.
 ```bash
 npm install
-npm start          # API + admin UI on http://localhost:3000 (PORT to change), sample data preloaded
+npm start          # builds the admin app, then serves app + API on http://localhost:3000 (PORT to change)
 ```
 Other commands:
 ```bash
 npm run demo       # scripted end-to-end walkthrough on the sample data (prints to the terminal)
-npm test           # 41 tests: resolver, dates, timeline/reconcile, API
-npm run typecheck
+npm test           # 55 tests: resolver, dates, timeline/reconcile, API, concurrency, idempotency
+npm run typecheck  # server + web
+npm run dev        # API with reload; pair with `npm run dev:web` for the UI on :5173
 ```
+
+## The admin app
+| Screen | What an admin does there |
+|---|---|
+| **Overview** | Headcount, active rules, upcoming assignment changes (e.g. tenure upgrades), new starters, employees missing a required policy |
+| **Employees** | Search and filter; **New hire** shows the policies the person will get on day one and later, before you add them |
+| **Employee profile** | Policies with a **Why?** drawer (winning rule, condition checklist, rules that lost and why); visual **timeline** with scheduled changes; **history**; **Edit details** with an effective date and a live impact preview |
+| **Assignment rules** | Rules grouped by policy type in plain language, with priority, match count and status. The editor has a visual condition builder, live "who is affected" preview, tie warnings, version history and **Retire** |
+| **Policies** | Every policy and how many people hold it; click for the list of holders |
+| **Audit log** | Every change, filterable, with assignment changes linked to their cause |
+
+A global **As of** date in the top bar shows the whole app as of any past or future date.
 
 Try it:
 ```bash
@@ -36,7 +49,8 @@ curl -s localhost:3000/api/employees/e_bob/attributes/preview -X POST -H 'conten
 | 2. Resolve any set of employees on any date, cardinality + deterministic conflicts | `src/domain/resolver.ts`, `POST /api/resolve` |
 | 3. Reconcile on attribute / rule / group changes, incl. future-dated changes and tenure crossings | `src/domain/timeline.ts`, `src/services/engine.ts` |
 | Explain + audit ("why does X have Y on Z?") | `/explain` endpoint, `/audit` with cause links |
-| Admin experience | `public/index.html` (policies + Why?, timeline, change preview, audit), `/preview` twin on every write |
+| Admin experience | React app in `web/` (see above); every write has a `/preview` twin |
+| Production behaviour | Optimistic concurrency (`expectedVersion` → 409), `Idempotency-Key` on writes, request ids + JSON logs, paginated lists, change feed for downstream (`/api/events`), rule edits only reconcile employees the rule could match |
 
 ## Design
 Within the 5-page limit:
@@ -57,8 +71,8 @@ One company, 10 employees, 9 policy types, 21 rules (`src/store/seed.ts`). Good 
 src/domain/    pure logic: dates, context, conditions, resolver, timeline (no I/O, no clock)
 src/services/  commands, reconcile, preview, explanations, validation
 src/store/     in-memory repository (same operations as the Postgres design) + seed data
-src/api/       Hono routes + zod schemas
-public/        admin UI
+src/api/       Hono routes, zod schemas, middleware (request log, idempotency)
+web/           admin app (React + Vite), built into web/dist
 test/          vitest suites
 docs/design/   HLD, LLD, architecture
 docs/specs/    feature spec
@@ -66,4 +80,4 @@ docs/specs/    feature spec
 `.claude/` and `docs/agent/` contain the AI-assistant setup (CLAUDE.md and playbooks) used during development.
 
 ## Prototype shortcuts (deliberate)
-In-memory store instead of Postgres, synchronous in-request reconciliation instead of a queue, full timeline rebuild per affected employee, single tenant. Each one is addressed in the HLD.
+In-memory store instead of Postgres (data resets on restart), reconciliation inside the request instead of a queue, full timeline rebuild per affected employee, single tenant, no login (the actor comes from a header). Each one is addressed in the HLD.

@@ -247,6 +247,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 .catalog-item:hover { background: #f9fafb; }
 .count { font-weight: 650; min-width: 32px; text-align: right; }
 
+/* Setup guide */
+.setup-steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+.setup-step { display: flex; gap: 12px; align-items: flex-start; background: #fff; border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+.step-num { width: 26px; height: 26px; border-radius: 50%; background: var(--primary-soft); color: var(--primary); font-weight: 700; display: grid; place-items: center; flex: none; }
+
 @media (max-width: 1100px) {
   .kpis { grid-template-columns: repeat(2, 1fr); }
   .grid-2-1, .split { grid-template-columns: 1fr; }

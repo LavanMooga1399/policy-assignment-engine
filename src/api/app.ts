@@ -8,6 +8,9 @@ import type { Store } from "../store/store.js";
 import { idempotency, requestLog, type LogFn } from "./middleware.js";
 import {
   addMemberSchema,
+  createGroupSchema,
+  createPolicySchema,
+  createPolicyTypeSchema,
   changeAttributesSchema,
   createEmployeeSchema,
   createRuleSchema,
@@ -152,6 +155,11 @@ export function createApi({ engine, queries, store, today, log }: ApiDeps): Hono
     const b = await body(c, retireRuleSchema);
     return { type: "retireRule", ruleId: c.req.param("id")!, ...b };
   });
+
+  // ---- Setup: catalog ----
+  write("post", "/policy-types", async (c) => ({ type: "createPolicyType", ...(await body(c, createPolicyTypeSchema)) }));
+  write("post", "/policies", async (c) => ({ type: "createPolicy", ...(await body(c, createPolicySchema)) }));
+  write("post", "/groups", async (c) => ({ type: "createGroup", ...(await body(c, createGroupSchema)) }));
 
   write("post", "/groups/:id/members", async (c) => {
     const b = await body(c, addMemberSchema);

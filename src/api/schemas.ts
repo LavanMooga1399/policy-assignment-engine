@@ -74,3 +74,14 @@ export const addMemberSchema = z.strictObject({
 export const endMemberSchema = z.strictObject({ to: isoDate });
 
 export const retireRuleSchema = z.strictObject({ effectiveFrom: isoDate, expectedVersion });
+
+const key = z.string().regex(/^[a-z0-9_]{1,64}$/, "lowercase letters, digits and _ only (max 64)");
+export const createGroupSchema = z.strictObject({ id: key, name: z.string().min(1).max(100) });
+export const createPolicyTypeSchema = z.strictObject({
+  key,
+  name: z.string().min(1).max(100),
+  cardinality: z.enum(["one", "many"]),
+  required: z.boolean().default(false),
+  defaultPolicy: z.strictObject({ id: key, name: z.string().min(1).max(200) }).nullable().default(null),
+});
+export const createPolicySchema = z.strictObject({ id: key, typeKey: key, name: z.string().min(1).max(200) });

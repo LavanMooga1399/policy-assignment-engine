@@ -6,6 +6,7 @@ import { AppContext, useRoute, type AppState } from "./hooks";
 import { AuditPage } from "./pages/Audit";
 import { EmployeeDetailPage } from "./pages/EmployeeDetail";
 import { EmployeesPage } from "./pages/Employees";
+import { GroupsPage } from "./pages/Groups";
 import { OverviewPage } from "./pages/Overview";
 import { PoliciesPage } from "./pages/Policies";
 import { RulesPage } from "./pages/Rules";
@@ -15,6 +16,7 @@ const NAV = [
   { href: "#/employees", id: "employees", label: "Employees", icon: "users" },
   { href: "#/rules", id: "rules", label: "Assignment rules", icon: "rules" },
   { href: "#/policies", id: "policies", label: "Policies", icon: "policies" },
+  { href: "#/groups", id: "groups", label: "Groups", icon: "users" },
   { href: "#/audit", id: "audit", label: "Audit log", icon: "audit" },
 ] as const;
 
@@ -67,6 +69,7 @@ export function App() {
   else if (section === "employees") page = <EmployeesPage />;
   else if (section === "rules") page = <RulesPage openRule={route.query.get("rule")} />;
   else if (section === "policies") page = <PoliciesPage />;
+  else if (section === "groups") page = <GroupsPage />;
   else if (section === "audit") page = <AuditPage />;
   else page = <OverviewPage />;
 

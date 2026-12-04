@@ -4,103 +4,29 @@
 Every table carries `company_id` (tenant) and is partitioned/indexed by it. Ranges are half-open `daterange`s.
 
 ```sql
-create table employees (
-  company_id   uuid not null,
-  id           text not null,
-  name         text not null,
-  employment   daterange not null,                 -- [start_date, end_date)
-  primary key (company_id, id)
-);
-
--- Effective-dated attributes. One row per version; valid until the next version's valid_from.
-create table employee_attribute_versions (
-  company_id   uuid not null,
-  employee_id  text not null,
-  version      int  not null,
-  valid_from   date not null,
-  attributes   jsonb not null,                     -- department, title, employmentType, payType, country, state, managerId
-  recorded_at  timestamptz not null default now(),
-  recorded_by  text not null,
-  primary key (company_id, employee_id, version),
-  foreign key (company_id, employee_id) references employees
-);
-create index on employee_attribute_versions (company_id, employee_id, valid_from);
-create index on employee_attribute_versions (company_id, ((attributes->>'managerId')));   -- direct reports
-
-create table groups (company_id uuid, id text, name text not null, primary key (company_id, id));
-create table group_memberships (
-  company_id uuid not null, group_id text not null, employee_id text not null,
-  period daterange not null,
-  exclude using gist (company_id with =, group_id with =, employee_id with =, period with &&)  -- no overlaps
-);
-
-create table policy_types (
-  company_id uuid, key text, name text not null,
-  cardinality text not null check (cardinality in ('one','many')),
-  default_policy_id text, required boolean not null default false,
-  primary key (company_id, key)
-);
-create table policies (
-  company_id uuid, id text, type_key text not null, name text not null,
-  primary key (company_id, id), foreign key (company_id, type_key) references policy_types
-);
-
--- Append-only rule versions. Active version on date d = latest valid_from <= d (then highest version).
-create table rule_versions (
-  company_id  uuid not null,
-  rule_id     text not null,
-  version     int  not null,
-  status      text not null check (status in ('active','retired')),
-  name        text not null,
-  description text not null default '',
-  policy_id   text not null,
-  kind        text not null check (kind in ('rule','manual')),
-  effect      text not null check (effect in ('include','exclude')),
-  priority    int  not null,
-  condition   jsonb not null,
-  valid_from  date not null,
-  recorded_at timestamptz not null default now(),
-  recorded_by text not null,
-  primary key (company_id, rule_id, version),
-  foreign key (company_id, policy_id) references policies
-);
-
--- Materialized timeline (rebuildable cache of resolution).
-create table assignment_segments (
-  company_id  uuid not null,
-  employee_id text not null,
-  type_key    text not null,
-  policy_id   text not null,
-  period      daterange not null,
-  computed_at timestamptz not null default now(),
-  exclude using gist (company_id with =, employee_id with =, type_key with =, policy_id with =, period with &&)
-);
-create index on assignment_segments using gist (company_id, policy_id, period);    -- who has P on d?
-create index on assignment_segments using gist (company_id, employee_id, period);  -- what does X have on d?
--- Cardinality 'one' is enforced by the resolver; a deferred trigger can double-check no two
--- segments of a 'one' type overlap for the same employee.
-
-create table audit_events (
-  company_id uuid not null,
-  seq        bigserial,
-  at         timestamptz not null default now(),
-  actor      text not null,
-  type       text not null,
-  employee_id text, rule_id text, group_id text,
-  cause_seq  bigint,                                -- assignment events point at their cause
-  message    text not null,
-  data       jsonb not null,
-  primary key (company_id, seq)
-);
-create index on audit_events (company_id, employee_id, seq desc);
-create index on audit_events (company_id, rule_id, seq desc);
-
-create table idempotency_keys (company_id uuid, key text, method text, path text, body_hash text not null,
-  status int not null, response jsonb not null, created_at timestamptz default now(),
-  primary key (company_id, method, path, key));   -- purged after 24h
-
-create table outbox (id bigserial primary key, company_id uuid, topic text, payload jsonb, created_at timestamptz default now(), published_at timestamptz);
+-- Every table also has company_id uuid (tenant) leading its primary key and indexes.
+employees(id pk, name, employment daterange)                        -- [start, end)
+employee_attribute_versions(employee_id fk, version, valid_from date, attributes jsonb,  -- dept, title, employmentType,
+  recorded_at, recorded_by, pk(employee_id, version))                --   payType, country, state, managerId
+  index (employee_id, valid_from);  index ((attributes->>'managerId'))           -- direct reports
+groups(id pk, name)
+group_memberships(group_id fk, employee_id fk, period daterange,
+  exclude using gist (group_id with =, employee_id with =, period with &&))      -- no overlapping memberships
+policy_types(key pk, name, cardinality check in ('one','many'), default_policy_id, required bool)
+policies(id pk, type_key fk, name)
+rule_versions(rule_id, version, status check in ('active','retired'), name, description, policy_id fk,
+  kind check in ('rule','manual'), effect check in ('include','exclude'), priority int, condition jsonb,
+  valid_from date, recorded_at, recorded_by, pk(rule_id, version))   -- append-only; in force on d = latest valid_from <= d
+assignment_segments(employee_id, type_key, policy_id, period daterange, computed_at,   -- materialized, rebuildable
+  exclude using gist (employee_id with =, type_key with =, policy_id with =, period with &&))
+  gist index (policy_id, period)   -- who has P on d?      gist index (employee_id, period)   -- what does X have on d?
+audit_events(seq bigserial pk, at, actor, type, employee_id, rule_id, group_id,
+  cause_seq bigint,                -- assignment events point at the command that caused them
+  message, data jsonb)   index (employee_id, seq desc);  index (rule_id, seq desc)
+idempotency_keys(key, method, path, body_hash, status, response jsonb, created_at, pk(method, path, key))  -- purged after 24h
+outbox(id bigserial pk, topic, payload jsonb, created_at, published_at)
 ```
+Cardinality `one` is enforced by the resolver; a deferred trigger can double-check that no two segments of a `one` type overlap for an employee. Audit `type`s: `rule.created/updated/retired`, `employee.created/attributes_changed`, `group.created`, `group.member_added/ended`, `policy_type.created`, `policy.created`, `assignment.added/removed/updated`.
 A command writes its source row(s), its audit event and the work-queue entry in **one transaction**; the reconciler writes segments, assignment audit events and outbox rows in one transaction per employee, holding a per-employee advisory lock so two reconciles of the same person can't interleave.
 
 ## API
@@ -119,6 +45,9 @@ Base path `/api`. Bodies are JSON and validated with zod (unknown fields rejecte
 | POST | `/rules` · `/rules/preview` | `{ id, name, policyId, condition, priority?, kind?, effect?, description?, effectiveFrom }` | `201 { event, affected }` · `{ affected }` |
 | PUT | `/rules/:id` · POST `/rules/:id/preview` | same without `id`, plus `expectedVersion` | `{ event, affected, warnings }` |
 | POST | `/rules/:id/retire` (+ `/preview`) | `{ effectiveFrom, expectedVersion }` | `{ event, affected }` |
+| POST | `/policy-types` (+ `/preview`) | `{ key, name, cardinality: "one"\|"many", required?, defaultPolicy?: { id, name } \| null }` | `201 { event, affected }` (400 if `many` has a default; 409 if key exists) |
+| POST | `/policies` (+ `/preview`) | `{ id, typeKey, name }` | `201 { event, affected }` (unassigned until a rule targets it) |
+| POST | `/groups` (+ `/preview`) | `{ id, name }` | `201 { event, affected }` |
 | POST | `/groups/:id/members` (+ `/preview`) | `{ employeeId, from, to? }` | `{ event, affected }` |
 | POST | `/groups/:id/members/:employeeId/end` (+ `/preview`) | `{ to }` | `{ event, affected }` |
 | POST | `/reconcile` | — | `{ affected }` (repairs drift; idempotent) |

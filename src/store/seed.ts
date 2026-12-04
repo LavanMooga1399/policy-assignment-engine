@@ -20,6 +20,8 @@ const policyTypes: PolicyType[] = [
   { key: "holiday_calendar", name: "Holiday calendar", cardinality: "one", defaultPolicyId: "hol_us", required: true },
   { key: "retirement_match", name: "401k match", cardinality: "one", defaultPolicyId: null, required: false },
   { key: "shift_policy", name: "Shift policy", cardinality: "one", defaultPolicyId: null, required: false },
+  { key: "work_schedule", name: "Work schedule", cardinality: "one", defaultPolicyId: "ws_standard", required: true },
+  { key: "health_plan", name: "Health plan", cardinality: "one", defaultPolicyId: null, required: false },
   { key: "app_access", name: "App access", cardinality: "many", defaultPolicyId: null, required: false },
   { key: "compliance_training", name: "Compliance training", cardinality: "many", defaultPolicyId: null, required: false },
   { key: "stipend", name: "Stipends", cardinality: "many", defaultPolicyId: null, required: false },
@@ -39,6 +41,11 @@ const policies: Policy[] = [
   { id: "match_3", typeKey: "retirement_match", name: "401k match 3%" },
   { id: "match_6", typeKey: "retirement_match", name: "401k match 6% (5+ years)" },
   { id: "shift_us_hourly", typeKey: "shift_policy", name: "US hourly overtime + clock-in" },
+  { id: "ws_standard", typeKey: "work_schedule", name: "Mon–Fri, 9:00–17:00" },
+  { id: "ws_support_shifts", typeKey: "work_schedule", name: "Support rotating shifts (24/5)" },
+  { id: "hp_us_ppo", typeKey: "health_plan", name: "US medical – PPO" },
+  { id: "hp_uk_private", typeKey: "health_plan", name: "UK private medical" },
+  { id: "hp_in_group", typeKey: "health_plan", name: "India group health" },
   { id: "app_slack", typeKey: "app_access", name: "Slack" },
   { id: "app_gworkspace", typeKey: "app_access", name: "Google Workspace" },
   { id: "app_github", typeKey: "app_access", name: "GitHub" },
@@ -140,8 +147,25 @@ const ruleVersions: RuleVersion[] = [
       ] } }),
 
   // Shift policy: employment-type based.
-  R({ ruleId: "r_shift_hourly", name: "Hourly US employees: overtime & clock-in", policyId: "shift_us_hourly", priority: 10, validFrom: FROM,
-      condition: { all: [{ attr: "country", op: "eq", value: "US" }, { attr: "payType", op: "eq", value: "hourly" }] } }),
+  // Shift policy: employment-type based ("hourly US W-2 employees", i.e. not contractors).
+  R({ ruleId: "r_shift_hourly", name: "Hourly US W-2 employees: overtime & clock-in", policyId: "shift_us_hourly", priority: 10, validFrom: FROM,
+      condition: { all: [
+        { attr: "country", op: "eq", value: "US" },
+        { attr: "payType", op: "eq", value: "hourly" },
+        { attr: "employmentType", op: "neq", value: "contractor" },
+      ] } }),
+
+  // Work schedule: department + pay type.
+  R({ ruleId: "r_ws_support", name: "Hourly Support staff work rotating shifts", policyId: "ws_support_shifts", priority: 10, validFrom: FROM,
+      condition: { all: [{ attr: "department", op: "eq", value: "Support" }, { attr: "payType", op: "eq", value: "hourly" }] } }),
+
+  // Health plans: location + employment type (contractors are not eligible).
+  R({ ruleId: "r_hp_us", name: "US employees: medical PPO", policyId: "hp_us_ppo", priority: 10, validFrom: FROM,
+      condition: { all: [{ attr: "country", op: "eq", value: "US" }, { attr: "employmentType", op: "neq", value: "contractor" }] } }),
+  R({ ruleId: "r_hp_uk", name: "UK employees: private medical", policyId: "hp_uk_private", priority: 10, validFrom: FROM,
+      condition: { attr: "country", op: "eq", value: "GB" } }),
+  R({ ruleId: "r_hp_in", name: "India employees: group health", policyId: "hp_in_group", priority: 10, validFrom: FROM,
+      condition: { attr: "country", op: "eq", value: "IN" } }),
 
   // App access (many): baseline, department, group, and an exclude for contractors.
   R({ ruleId: "r_app_slack", name: "Everyone gets Slack", policyId: "app_slack", priority: 0, validFrom: FROM, condition: { always: true } }),

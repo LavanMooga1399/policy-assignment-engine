@@ -55,6 +55,16 @@ export class Store {
     this.data.employees.push(e);
   }
 
+  insertGroup(g: Group): void {
+    this.data.groups.push(g);
+  }
+  insertPolicyType(t: PolicyType): void {
+    this.data.policyTypes.push(t);
+  }
+  insertPolicy(p: Policy): void {
+    this.data.policies.push(p);
+  }
+
   // Groups
   listGroups(): Group[] {
     return this.data.groups;

@@ -59,6 +59,17 @@ export type Command =
       expectedVersion: number;
     }
   | { type: "createEmployee"; input: NewEmployeeInput }
+  | { type: "createGroup"; id: string; name: string }
+  | {
+      type: "createPolicyType";
+      key: string;
+      name: string;
+      cardinality: "one" | "many";
+      required: boolean;
+      /** Optional fallback policy, created together with the type (only for "one" types). */
+      defaultPolicy: { id: string; name: string } | null;
+    }
+  | { type: "createPolicy"; id: string; typeKey: string; name: string }
   | { type: "addGroupMember"; groupId: string; employeeId: string; from: ISODate; to: ISODate | null }
   | { type: "endGroupMember"; groupId: string; employeeId: string; to: ISODate };
 
@@ -278,6 +289,49 @@ function apply(
         data: input,
       });
       return { event, affectedIds: unique([input.id, ...(input.attributes.managerId ? [input.attributes.managerId] : [])]) };
+    }
+
+    // Setup commands add catalog entries. Nothing references them yet, so no one is reconciled.
+    // Defaults are fixed at creation: to change who gets what from a date, add a low-priority
+    // "everyone" rule, which keeps history intact.
+    case "createGroup": {
+      if (store.getGroup(command.id)) throw new AppError(409, "conflict", `Group "${command.id}" already exists`);
+      store.insertGroup({ id: command.id, name: command.name, members: [] });
+      const event = store.appendAudit({ at: now, actor, type: "group.created", groupId: command.id, message: `Created group "${command.name}"`, data: command });
+      return { event, affectedIds: [] };
+    }
+
+    case "createPolicyType": {
+      if (store.getPolicyType(command.key)) throw new AppError(409, "conflict", `Policy type "${command.key}" already exists`);
+      if (command.defaultPolicy && command.cardinality === "many") throw invalid("Only one-per-employee types can have a default policy");
+      if (command.defaultPolicy && store.getPolicy(command.defaultPolicy.id)) {
+        throw new AppError(409, "conflict", `Policy "${command.defaultPolicy.id}" already exists`);
+      }
+      store.insertPolicyType({
+        key: command.key,
+        name: command.name,
+        cardinality: command.cardinality,
+        required: command.required,
+        defaultPolicyId: command.defaultPolicy?.id ?? null,
+      });
+      if (command.defaultPolicy) store.insertPolicy({ ...command.defaultPolicy, typeKey: command.key });
+      const event = store.appendAudit({
+        at: now,
+        actor,
+        type: "policy_type.created",
+        message: `Created policy type "${command.name}" (${command.cardinality === "one" ? "one per employee" : "any number"})`,
+        data: command,
+      });
+      // A required type, or one with a default, applies to everyone from now on.
+      return { event, affectedIds: command.defaultPolicy || command.required ? store.listEmployees().map((e) => e.id) : [] };
+    }
+
+    case "createPolicy": {
+      if (!store.getPolicyType(command.typeKey)) throw notFound("Policy type", command.typeKey);
+      if (store.getPolicy(command.id)) throw new AppError(409, "conflict", `Policy "${command.id}" already exists`);
+      store.insertPolicy({ id: command.id, typeKey: command.typeKey, name: command.name });
+      const event = store.appendAudit({ at: now, actor, type: "policy.created", message: `Added policy "${command.name}"`, data: command });
+      return { event, affectedIds: [] };
     }
 
     case "addGroupMember":

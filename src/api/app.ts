@@ -1,8 +1,11 @@
 import { Hono, type Context } from "hono";
 import { z } from "zod";
-import { AppError, invalid } from "../services/errors.js";
+import { ATTRIBUTE_NAMES, EMPLOYMENT_TYPES, OPERATORS, PAY_TYPES } from "../domain/types.js";
+import { AppError, invalid, notFound } from "../services/errors.js";
 import type { Command, PolicyEngine } from "../services/engine.js";
+import type { Queries } from "../services/queries.js";
 import type { Store } from "../store/store.js";
+import { idempotency, requestLog, type LogFn } from "./middleware.js";
 import {
   addMemberSchema,
   changeAttributesSchema,
@@ -23,7 +26,10 @@ async function body<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
     throw invalid("Request body must be JSON");
   }
   const parsed = schema.safeParse(raw);
-  if (!parsed.success) throw invalid("Invalid request body", z.treeifyError(parsed.error));
+  if (!parsed.success) {
+    const first = parsed.error.issues[0];
+    throw invalid(`Invalid request: ${first.path.join(".") || "body"} ${first.message}`, z.treeifyError(parsed.error));
+  }
   return parsed.data;
 }
 
@@ -33,35 +39,74 @@ function dateParam(c: Context, name: string, fallback: string): string {
   return v;
 }
 
+function intParam(c: Context, name: string, fallback: number, min: number, max: number): number {
+  const v = Number(c.req.query(name) ?? fallback);
+  if (!Number.isInteger(v) || v < min || v > max) throw invalid(`Query parameter "${name}" must be an integer ${min}–${max}`);
+  return v;
+}
+
 const actor = (c: Context) => c.req.header("x-actor") ?? "admin";
 
-export function createApi(engine: PolicyEngine, store: Store, today: () => string): Hono {
+export interface ApiDeps {
+  engine: PolicyEngine;
+  queries: Queries;
+  store: Store;
+  today: () => string;
+  log: LogFn;
+}
+
+export function createApi({ engine, queries, store, today, log }: ApiDeps): Hono {
   const api = new Hono();
+
+  api.use("*", requestLog(log));
+  api.use("*", idempotency());
 
   api.onError((err, c) => {
     if (err instanceof AppError) {
       return c.json({ error: { code: err.code, message: err.message, details: err.details } }, err.status);
     }
-    console.error(err);
+    log({ level: "error", msg: "unhandled", error: String(err), stack: (err as Error).stack, path: c.req.path });
     return c.json({ error: { code: "internal", message: "Internal error" } }, 500);
   });
 
   api.get("/health", (c) => c.json({ ok: true }));
 
-  // ---- Catalog ----
+  // ---- Catalog / metadata for the admin app ----
+  api.get("/meta", (c) =>
+    c.json({
+      today: today(),
+      policyTypes: store.listPolicyTypes(),
+      policies: store.listPolicies(),
+      groups: store.listGroups().map((g) => ({ id: g.id, name: g.name })),
+      departments: queries.departments(),
+      attributes: ATTRIBUTE_NAMES,
+      operators: OPERATORS,
+      employmentTypes: EMPLOYMENT_TYPES,
+      payTypes: PAY_TYPES,
+      employees: store.listEmployees().map((e) => ({ id: e.id, name: e.name })),
+    }),
+  );
   api.get("/policy-types", (c) => c.json(store.listPolicyTypes()));
-  api.get("/policies", (c) => c.json(store.listPolicies()));
+  api.get("/policies", (c) => c.json(queries.policyCatalog(dateParam(c, "asOf", today()))));
+  api.get("/policies/:id/holders", (c) => c.json(queries.holders(c.req.param("id"), dateParam(c, "asOf", today()))));
   api.get("/groups", (c) => c.json(store.listGroups()));
+  api.get("/overview", (c) => c.json(queries.overview(dateParam(c, "asOf", today()), intParam(c, "days", 90, 1, 730))));
 
   // ---- Employees ----
-  api.get("/employees", (c) => c.json(store.listEmployees()));
-  api.get("/employees/:id", (c) => {
-    const e = store.getEmployee(c.req.param("id"));
-    if (!e) throw new AppError(404, "not_found", "Employee not found");
-    return c.json(e);
-  });
+  api.get("/employees", (c) =>
+    c.json(
+      queries.employees({
+        asOf: dateParam(c, "asOf", today()),
+        q: c.req.query("q"),
+        department: c.req.query("department"),
+        limit: intParam(c, "limit", 50, 1, 200),
+        cursor: c.req.query("cursor"),
+      }),
+    ),
+  );
+  api.get("/employees/:id", (c) => c.json(queries.employeeDetail(c.req.param("id"), dateParam(c, "asOf", today()))));
 
-  // ---- Task 2: resolve ----
+  // ---- Task 2: resolve + explain ----
   api.post("/resolve", async (c) => {
     const { employeeIds, asOf } = await body(c, resolveSchema);
     return c.json({ asOf, results: engine.resolve(employeeIds, asOf) });
@@ -69,7 +114,7 @@ export function createApi(engine: PolicyEngine, store: Store, today: () => strin
   api.get("/employees/:id/assignments", (c) => {
     const asOf = dateParam(c, "asOf", today());
     const [result] = engine.resolve([c.req.param("id")], asOf);
-    if ("error" in result) throw new AppError(404, "not_found", "Employee not found");
+    if ("error" in result) throw notFound("Employee", c.req.param("id"));
     return c.json(result);
   });
   api.get("/employees/:id/assignments/:typeKey/explain", (c) =>
@@ -77,82 +122,62 @@ export function createApi(engine: PolicyEngine, store: Store, today: () => strin
   );
   api.get("/employees/:id/timeline", (c) => c.json(engine.timeline(c.req.param("id"))));
 
-  // ---- Task 3: changes (each has a /preview twin that commits nothing) ----
-  const route = (path: string, build: (c: Context) => Promise<Command>, method: "post" | "put" | "patch" | "delete") => {
-    api[method](path, async (c) => {
-      const cmd = await build(c);
-      const result = engine.execute(cmd, actor(c));
-      return c.json(result, method === "post" ? 201 : 200);
-    });
-    api.post(`${path}/preview`, async (c) => c.json({ affected: engine.preview(await build(c), actor(c)) }));
+  // ---- Task 3: writes. Each has a /preview twin that runs the same command on a copy. ----
+  const write = (method: "post" | "put" | "patch", path: string, build: (c: Context) => Promise<Command>) => {
+    api[method](path, async (c) => c.json(engine.execute(await build(c), actor(c)), method === "post" ? 201 : 200));
+    api.post(`${path}/preview`, async (c) => c.json(engine.preview(await build(c), actor(c))));
   };
 
-  route("/employees", async (c) => ({ type: "createEmployee", input: await body(c, createEmployeeSchema) }), "post");
-  route(
-    "/employees/:id/attributes",
-    async (c) => {
-      const b = await body(c, changeAttributesSchema);
-      return { type: "changeAttributes", employeeId: c.req.param("id")!, changes: b.changes, effectiveFrom: b.effectiveFrom };
-    },
-    "patch",
-  );
-
-  api.get("/rules", (c) => c.json(store.listRuleVersions()));
-  api.get("/rules/:id", (c) => {
-    const history = store.ruleHistory(c.req.param("id"));
-    if (history.length === 0) throw new AppError(404, "not_found", "Rule not found");
-    return c.json({ ruleId: c.req.param("id"), versions: history });
+  write("post", "/employees", async (c) => ({ type: "createEmployee", input: await body(c, createEmployeeSchema) }));
+  write("patch", "/employees/:id/attributes", async (c) => {
+    const b = await body(c, changeAttributesSchema);
+    return { type: "changeAttributes", employeeId: c.req.param("id")!, ...b };
   });
-  route(
-    "/rules",
-    async (c) => {
-      const { id, effectiveFrom, ...input } = await body(c, createRuleSchema);
-      return { type: "createRule", ruleId: id, input, effectiveFrom };
-    },
-    "post",
-  );
-  route(
-    "/rules/:id",
-    async (c) => {
-      const { effectiveFrom, ...input } = await body(c, updateRuleSchema);
-      return { type: "updateRule", ruleId: c.req.param("id")!, input, effectiveFrom };
-    },
-    "put",
-  );
-  route(
-    "/rules/:id/retire",
-    async (c) => {
-      const { effectiveFrom } = await body(c, retireRuleSchema);
-      return { type: "retireRule", ruleId: c.req.param("id")!, effectiveFrom };
-    },
-    "post",
-  );
 
-  route(
-    "/groups/:id/members",
-    async (c) => {
-      const b = await body(c, addMemberSchema);
-      return { type: "addGroupMember", groupId: c.req.param("id")!, employeeId: b.employeeId, from: b.from, to: b.to ?? null };
-    },
-    "post",
-  );
-  route(
-    "/groups/:id/members/:employeeId/end",
-    async (c) => {
-      const { to } = await body(c, endMemberSchema);
-      return { type: "endGroupMember", groupId: c.req.param("id")!, employeeId: c.req.param("employeeId")!, to };
-    },
-    "post",
-  );
+  api.get("/rules", (c) => c.json(queries.rules(dateParam(c, "asOf", today()))));
+  api.get("/rules/:id", (c) => {
+    const versions = store.ruleHistory(c.req.param("id"));
+    if (versions.length === 0) throw notFound("Rule", c.req.param("id"));
+    return c.json({ ruleId: c.req.param("id"), versions });
+  });
+  write("post", "/rules", async (c) => {
+    const { id, effectiveFrom, ...input } = await body(c, createRuleSchema);
+    return { type: "createRule", ruleId: id, input, effectiveFrom };
+  });
+  write("put", "/rules/:id", async (c) => {
+    const { effectiveFrom, expectedVersion, ...input } = await body(c, updateRuleSchema);
+    return { type: "updateRule", ruleId: c.req.param("id")!, input, effectiveFrom, expectedVersion };
+  });
+  write("post", "/rules/:id/retire", async (c) => {
+    const b = await body(c, retireRuleSchema);
+    return { type: "retireRule", ruleId: c.req.param("id")!, ...b };
+  });
+
+  write("post", "/groups/:id/members", async (c) => {
+    const b = await body(c, addMemberSchema);
+    return { type: "addGroupMember", groupId: c.req.param("id")!, employeeId: b.employeeId, from: b.from, to: b.to ?? null };
+  });
+  write("post", "/groups/:id/members/:employeeId/end", async (c) => {
+    const { to } = await body(c, endMemberSchema);
+    return { type: "endGroupMember", groupId: c.req.param("id")!, employeeId: c.req.param("employeeId")!, to };
+  });
 
   api.post("/reconcile", (c) => c.json({ affected: engine.reconcileAll(actor(c)) }));
 
-  // ---- Audit ----
+  // ---- Audit + change feed ----
   api.get("/audit", (c) => {
-    const limit = Number(c.req.query("limit") ?? 200);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw invalid("limit must be 1–1000");
-    return c.json(store.listAudit({ employeeId: c.req.query("employeeId"), ruleId: c.req.query("ruleId"), limit }));
+    const limit = intParam(c, "limit", 50, 1, 500);
+    const before = c.req.query("before") ? intParam(c, "before", 0, 1, Number.MAX_SAFE_INTEGER) : Infinity;
+    const type = c.req.query("type");
+    const rows = store
+      .listAudit({ employeeId: c.req.query("employeeId"), ruleId: c.req.query("ruleId"), limit: Number.MAX_SAFE_INTEGER })
+      .filter((e) => e.seq < before && (!type || e.type.startsWith(type)));
+    const items = rows.slice(0, limit);
+    return c.json({ items, nextCursor: rows.length > limit ? String(items.at(-1)!.seq) : null });
   });
+  api.get("/events", (c) =>
+    c.json(queries.events(intParam(c, "after", 0, 0, Number.MAX_SAFE_INTEGER), intParam(c, "limit", 100, 1, 1000))),
+  );
 
   return api;
 }

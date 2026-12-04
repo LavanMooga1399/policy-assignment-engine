@@ -1,4 +1,4 @@
-import type { World } from "../domain/world.js";
+import { buildReportsIndex, type World } from "../domain/world.js";
 import type {
   AssignmentSegment,
   AuditEvent,
@@ -40,6 +40,7 @@ export class Store {
       policyTypes: this.data.policyTypes,
       policies: new Map(this.data.policies.map((p) => [p.id, p])),
       ruleVersions: this.data.ruleVersions,
+      reportsIndex: buildReportsIndex(this.data.employees),
     };
   }
 

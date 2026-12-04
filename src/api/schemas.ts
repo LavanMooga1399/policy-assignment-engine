@@ -34,7 +34,8 @@ export const ruleInputSchema = z.strictObject({
 });
 
 export const createRuleSchema = ruleInputSchema.extend({ id, effectiveFrom: isoDate });
-export const updateRuleSchema = ruleInputSchema.extend({ effectiveFrom: isoDate });
+const expectedVersion = z.number().int().min(1);
+export const updateRuleSchema = ruleInputSchema.extend({ effectiveFrom: isoDate, expectedVersion });
 
 export const resolveSchema = z.strictObject({
   employeeIds: z.array(id).min(1).max(500),
@@ -53,6 +54,7 @@ const attributesSchema = z.strictObject({
 
 export const changeAttributesSchema = z.strictObject({
   effectiveFrom: isoDate,
+  expectedVersion,
   changes: attributesSchema.partial().refine((c) => Object.keys(c).length > 0, "at least one attribute must change"),
 });
 
@@ -71,4 +73,4 @@ export const addMemberSchema = z.strictObject({
 
 export const endMemberSchema = z.strictObject({ to: isoDate });
 
-export const retireRuleSchema = z.strictObject({ effectiveFrom: isoDate });
+export const retireRuleSchema = z.strictObject({ effectiveFrom: isoDate, expectedVersion });

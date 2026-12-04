@@ -8,6 +8,19 @@ export interface World {
   policyTypes: readonly PolicyType[];
   policies: ReadonlyMap<string, Policy>;
   ruleVersions: readonly RuleVersion[];
+  /** managerId → employees who report (or ever reported) to them. */
+  reportsIndex: ReadonlyMap<string, readonly Employee[]>;
+}
+
+export function buildReportsIndex(employees: readonly Employee[]): Map<string, Employee[]> {
+  const index = new Map<string, Employee[]>();
+  for (const e of employees) {
+    for (const managerId of new Set(e.versions.map((v) => v.attributes.managerId))) {
+      if (!managerId) continue;
+      index.set(managerId, [...(index.get(managerId) ?? []), e]);
+    }
+  }
+  return index;
 }
 
 /** The version of each rule in force on `date`; retired rules are dropped. Sorted by rule id. */

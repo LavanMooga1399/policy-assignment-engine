@@ -6,7 +6,7 @@ import type { AssignmentChange, AssignmentSegment, Employee, EmployeeResolution 
 import { rulesInForce, type World } from "./world.js";
 
 export function resolveOn(world: World, employee: Employee, date: ISODate): EmployeeResolution {
-  const ctx = buildContext(employee, date, world.employees, world.groups);
+  const ctx = buildContext(employee, date, world.reportsIndex.get(employee.id) ?? [], world.groups);
   return resolveEmployee(employee.id, date, ctx, {
     policyTypes: world.policyTypes,
     policies: world.policies,
@@ -25,9 +25,8 @@ export function changePoints(world: World, employee: Employee): ISODate[] {
   for (const v of employee.versions) points.add(v.from);
 
   // Org-chart: direct-report counts change when a report joins, leaves or changes manager.
-  for (const other of world.employees) {
+  for (const other of world.reportsIndex.get(employee.id) ?? []) {
     if (other.id === employee.id) continue;
-    if (!other.versions.some((v) => v.attributes.managerId === employee.id)) continue;
     points.add(other.startDate);
     if (other.endDate) points.add(other.endDate);
     for (const v of other.versions) points.add(v.from);

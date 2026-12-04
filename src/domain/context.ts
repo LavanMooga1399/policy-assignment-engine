@@ -26,18 +26,19 @@ export function attributesOn(employee: Employee, date: ISODate): EmployeeAttribu
 
 /**
  * Builds the context for `employee` on `date`.
- * `allEmployees` is needed for org-chart-derived values (direct reports).
+ * `possibleReports` = everyone who ever had this employee as manager (from the world's index), so
+ * counting direct reports does not scan the whole company.
  */
 export function buildContext(
   employee: Employee,
   date: ISODate,
-  allEmployees: readonly Employee[],
+  possibleReports: readonly Employee[],
   groups: readonly Group[],
 ): EmployeeContext | null {
   const attrs = attributesOn(employee, date);
   if (!attrs) return null;
 
-  const directReports = allEmployees.filter(
+  const directReports = possibleReports.filter(
     (other) => other.id !== employee.id && attributesOn(other, date)?.managerId === employee.id,
   ).length;
   const months = completedMonths(employee.startDate, date);

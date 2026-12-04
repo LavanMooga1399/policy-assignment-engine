@@ -79,8 +79,8 @@ describe("API", () => {
 
   it("answers 'why does X have Y' after the fact through the audit log", async () => {
     const { app } = setup();
-    await app.request("/api/employees/e_bob/attributes", json({ effectiveFrom: "2027-01-01", changes: { state: "NY" } }, "PATCH"));
-    const audit = await (await app.request("/api/audit?employeeId=e_bob&limit=5")).json();
+    await app.request("/api/employees/e_bob/attributes", json({ effectiveFrom: "2027-01-01", expectedVersion: 1, changes: { state: "NY" } }, "PATCH"));
+    const audit = (await (await app.request("/api/audit?employeeId=e_bob&limit=5")).json()).items;
     const change = audit.find((e: { type: string }) => e.type === "employee.attributes_changed");
     expect(change).toMatchObject({ actor: "test" });
     expect(audit.some((e: { causeSeq?: number }) => e.causeSeq === change.seq)).toBe(true);

@@ -5,7 +5,7 @@
 import { buildApp } from "../src/app.js";
 
 const TODAY = "2026-12-04";
-const { app } = buildApp({ now: () => `${TODAY}T10:00:00.000Z` });
+const { app } = buildApp({ clock: { now: () => `${TODAY}T10:00:00.000Z` } });
 
 async function call(method: string, path: string, body?: unknown) {
   const res = await app.request(`/api${path}`, {
@@ -50,13 +50,13 @@ for (const s of (await call("GET", "/employees/e_bob/timeline")).filter((s: Seg)
 }
 
 step("5. Preview: Bob relocates CA → NY on 2027-01-01 (nothing saved yet)");
-const move = { effectiveFrom: "2027-01-01", changes: { state: "NY" } };
+const move = { effectiveFrom: "2027-01-01", expectedVersion: 1, changes: { state: "NY" } };
 changes((await call("POST", "/employees/e_bob/attributes/preview", move)).affected);
 
 step("6. Commit the relocation; the audit log links every assignment change to its cause");
 const moved = await call("PATCH", "/employees/e_bob/attributes", move);
 console.log(`  cause: #${moved.event.seq} ${moved.event.message}`);
-for (const e of (await call("GET", "/audit?employeeId=e_bob&limit=4")).reverse()) {
+for (const e of (await call("GET", "/audit?employeeId=e_bob&limit=4")).items.reverse()) {
   if (e.causeSeq === moved.event.seq) console.log(`  #${e.seq} ${e.type.padEnd(19)} ${e.message}`);
 }
 
@@ -72,7 +72,7 @@ changes(
 
 step("8. Rule edit with impact preview: tenure threshold for Vacation Plus 2 → 3 years from 2027-01-01");
 const edit = {
-  name: "3+ years tenure get Vacation Plus", policyId: "vac_plus", priority: 20, effectiveFrom: "2027-01-01",
+  name: "3+ years tenure get Vacation Plus", policyId: "vac_plus", priority: 20, effectiveFrom: "2027-01-01", expectedVersion: 1,
   condition: { attr: "tenureYears", op: "gte", value: 3 },
 };
 changes((await call("POST", "/rules/r_vac_tenure/preview", edit)).affected);

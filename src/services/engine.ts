@@ -1,6 +1,7 @@
-import { isEmployedOn } from "../domain/context.js";
+import { evaluate } from "../domain/conditions.js";
+import { buildContext, isEmployedOn } from "../domain/context.js";
 import type { ISODate } from "../domain/dates.js";
-import { buildTimeline, diffTimelines, resolveOn } from "../domain/timeline.js";
+import { buildTimeline, changePoints, diffTimelines, resolveOn } from "../domain/timeline.js";
 import type {
   AssignmentChange,
   AuditEvent,
@@ -13,7 +14,7 @@ import type {
 } from "../domain/types.js";
 import type { Store } from "../store/store.js";
 import { invalid, notFound, AppError } from "./errors.js";
-import { summarize, traceLines } from "./explain.js";
+import { friendlyTrace, summarize } from "./explain.js";
 import { validateCondition, validateManual } from "./validation.js";
 
 export interface Clock {
@@ -48,9 +49,15 @@ export interface EmployeeChanges {
 /** A change to the inputs. Previews and real writes run the same command, so a preview can't drift from reality. */
 export type Command =
   | { type: "createRule"; ruleId: string; input: RuleInput; effectiveFrom: ISODate }
-  | { type: "updateRule"; ruleId: string; input: RuleInput; effectiveFrom: ISODate }
-  | { type: "retireRule"; ruleId: string; effectiveFrom: ISODate }
-  | { type: "changeAttributes"; employeeId: string; changes: Partial<EmployeeAttributes>; effectiveFrom: ISODate }
+  | { type: "updateRule"; ruleId: string; input: RuleInput; effectiveFrom: ISODate; expectedVersion: number }
+  | { type: "retireRule"; ruleId: string; effectiveFrom: ISODate; expectedVersion: number }
+  | {
+      type: "changeAttributes";
+      employeeId: string;
+      changes: Partial<EmployeeAttributes>;
+      effectiveFrom: ISODate;
+      expectedVersion: number;
+    }
   | { type: "createEmployee"; input: NewEmployeeInput }
   | { type: "addGroupMember"; groupId: string; employeeId: string; from: ISODate; to: ISODate | null }
   | { type: "endGroupMember"; groupId: string; employeeId: string; to: ISODate };
@@ -58,6 +65,8 @@ export type Command =
 export interface CommandResult {
   event: AuditEvent;
   affected: EmployeeChanges[];
+  /** Non-blocking notes for the admin, e.g. a rule that ties with another one. */
+  warnings: string[];
 }
 
 export class PolicyEngine {
@@ -85,16 +94,22 @@ export class PolicyEngine {
       return { employeeId, typeKey, asOf, status: res.status, summary: [`${employee.name} is not employed on ${asOf}.`] };
     }
     const t = res.types.find((x) => x.typeKey === typeKey)!;
+    const names = {
+      group: (id: string) => this.store.getGroup(id)?.name ?? id,
+      employee: (id: string) => this.store.getEmployee(id)?.name ?? id,
+    };
     return {
       employeeId,
       typeKey,
       asOf,
       status: res.status,
       summary: summarize(employee.name, asOf, t),
-      assigned: t.assigned.map((a) => ({
-        ...a,
-        conditionTrace: a.source.type === "default" ? [] : traceLines(a.source.trace),
-      })),
+      assigned: t.assigned.map((a) => {
+        if (a.source.type === "default") return { ...a, conditionTrace: [] };
+        const { ruleId, version } = a.source.rule;
+        const rule = this.store.ruleHistory(ruleId).find((v) => v.version === version)!;
+        return { ...a, conditionTrace: friendlyTrace(rule.condition, a.source.trace, names) };
+      }),
       shadowed: t.shadowed,
       excluded: t.excluded,
       ruleHistory: t.assigned
@@ -116,8 +131,9 @@ export class PolicyEngine {
   }
 
   /** Runs the command against a copy of the data and reports what would change. Nothing is saved. */
-  preview(command: Command, actor: string): EmployeeChanges[] {
-    return runCommand(this.store.clone(), command, actor, this.clock).affected;
+  preview(command: Command, actor: string): Omit<CommandResult, "event"> {
+    const { affected, warnings } = runCommand(this.store.clone(), command, actor, this.clock);
+    return { affected, warnings };
   }
 
   /** Recomputes and repairs stored timelines (startup, ops, or drift checks). Idempotent. */
@@ -135,9 +151,9 @@ export class PolicyEngine {
 // ---------------- Command handling ----------------
 
 function runCommand(store: Store, command: Command, actor: string, clock: Clock): CommandResult {
-  const { event, affectedIds } = apply(store, command, actor, clock);
+  const { event, affectedIds, warnings = [] } = apply(store, command, actor, clock);
   const affected = reconcile(store, affectedIds, actor, clock, event.seq);
-  return { event, affected };
+  return { event, affected, warnings };
 }
 
 /** Writes the change and returns the employees whose assignments may now differ. */
@@ -146,9 +162,8 @@ function apply(
   command: Command,
   actor: string,
   clock: Clock,
-): { event: AuditEvent; affectedIds: string[] } {
+): { event: AuditEvent; affectedIds: string[]; warnings?: string[] } {
   const now = clock.now();
-  const allIds = () => store.listEmployees().map((e) => e.id);
 
   switch (command.type) {
     case "createRule":
@@ -157,7 +172,10 @@ function apply(
       if (command.type === "createRule" && history.length > 0) {
         throw new AppError(409, "conflict", `Rule "${command.ruleId}" already exists`);
       }
-      if (command.type === "updateRule" && history.length === 0) throw notFound("Rule", command.ruleId);
+      if (command.type === "updateRule") {
+        if (history.length === 0) throw notFound("Rule", command.ruleId);
+        checkVersion("Rule", history.at(-1)!.version, command.expectedVersion);
+      }
       const v = buildRuleVersion(store, command.ruleId, history.length + 1, command.input, command.effectiveFrom, now, actor);
       store.appendRuleVersion(v);
       const event = store.appendAudit({
@@ -168,14 +186,15 @@ function apply(
         message: `${command.type === "createRule" ? "Created" : "Updated"} rule "${v.name}" (v${v.version}), effective ${v.validFrom}`,
         data: v,
       });
-      // A rule can affect anyone; production narrows this with a pre-filter (see HLD).
-      return { event, affectedIds: allIds() };
+      return { event, affectedIds: couldBeAffectedByRule(store, v.ruleId, v.validFrom), warnings: ruleWarnings(store, v) };
     }
 
     case "retireRule": {
       const history = store.ruleHistory(command.ruleId);
       const last = history.at(-1);
       if (!last) throw notFound("Rule", command.ruleId);
+      checkVersion("Rule", last.version, command.expectedVersion);
+      if (last.status === "retired") throw new AppError(409, "conflict", `Rule "${last.name}" is already retired`);
       const v: RuleVersion = {
         ...last,
         version: last.version + 1,
@@ -193,12 +212,13 @@ function apply(
         message: `Retired rule "${v.name}" effective ${v.validFrom}`,
         data: v,
       });
-      return { event, affectedIds: allIds() };
+      return { event, affectedIds: couldBeAffectedByRule(store, v.ruleId, v.validFrom) };
     }
 
     case "changeAttributes": {
       const e = store.getEmployee(command.employeeId);
       if (!e) throw notFound("Employee", command.employeeId);
+      checkVersion("Employee", Math.max(...e.versions.map((v) => v.version)), command.expectedVersion);
       if (!isEmployedOn(e, command.effectiveFrom)) {
         throw invalid(`${e.name} is not employed on ${command.effectiveFrom}`);
       }
@@ -307,6 +327,10 @@ function buildRuleVersion(
   validateCondition(input.condition, store);
   const kind = input.kind ?? "rule";
   if (kind === "manual") validateManual(input.condition);
+  if ("employeeIds" in input.condition) {
+    const unknown = input.condition.employeeIds.filter((id) => !store.getEmployee(id));
+    if (unknown.length) throw invalid(`Unknown employee(s): ${unknown.join(", ")}`);
+  }
   return {
     ruleId,
     version,
@@ -355,6 +379,64 @@ function reconcile(store: Store, employeeIds: string[], actor: string, clock: Cl
     results.push({ employeeId: id, changes });
   }
   return results;
+}
+
+/** Rejects a write based on a stale read (two admins editing the same thing). */
+function checkVersion(what: string, current: number, expected: number): void {
+  if (current !== expected) {
+    throw new AppError(409, "stale_version", `${what} was changed by someone else (now v${current}, you edited v${expected}). Reload and try again.`, {
+      currentVersion: current,
+    });
+  }
+}
+
+/**
+ * Only employees that some version of this rule could match on or after `from` can see a different
+ * result. Evaluating conditions at each employee's change points is far cheaper than rebuilding
+ * every timeline, and it is exact: a condition's result can only flip at a change point.
+ */
+export function couldBeAffectedByRule(store: Store, ruleId: string, from: ISODate): string[] {
+  const world = store.world();
+  const conditions = store.ruleHistory(ruleId).map((v) => v.condition);
+  return store
+    .listEmployees()
+    .filter((e) =>
+      [from, ...changePoints(world, e)]
+        .filter((d) => d >= from && isEmployedOn(e, d))
+        .some((d) => {
+          const ctx = buildContext(e, d, world.reportsIndex.get(e.id) ?? [], world.groups);
+          return ctx !== null && conditions.some((c) => evaluate(c, ctx).result);
+        }),
+    )
+    .map((e) => e.id);
+}
+
+/** Flags ties the admin should know about: same type, same kind and same priority. */
+function ruleWarnings(store: Store, v: RuleVersion): string[] {
+  const policy = store.getPolicy(v.policyId)!;
+  const type = store.getPolicyType(policy.typeKey)!;
+  if (type.cardinality !== "one" || v.effect !== "include") return [];
+  const latest = new Map<string, RuleVersion>();
+  for (const r of store.listRuleVersions()) {
+    const cur = latest.get(r.ruleId);
+    if (!cur || r.version > cur.version) latest.set(r.ruleId, r);
+  }
+  return [...latest.values()]
+    .filter(
+      (r) =>
+        r.ruleId !== v.ruleId &&
+        r.status === "active" &&
+        r.effect === "include" &&
+        r.kind === v.kind &&
+        r.priority === v.priority &&
+        store.getPolicy(r.policyId)?.typeKey === type.key &&
+        r.policyId !== v.policyId,
+    )
+    .sort((a, b) => a.ruleId.localeCompare(b.ruleId))
+    .map(
+      (r) =>
+        `Same priority (${v.priority}) as "${r.name}" for ${type.name}. If both match someone, the more specific rule wins, then the lower rule id. Consider a different priority.`,
+    );
 }
 
 function describeChange(c: AssignmentChange, policy: string): string {

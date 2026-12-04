@@ -18,7 +18,7 @@ describe("timeline & reconciliation", () => {
   it("applies a future-dated relocation on its effective date and audits each change", () => {
     const { engine, store } = setup();
     const { event, affected } = engine.execute(
-      { type: "changeAttributes", employeeId: "e_bob", changes: { state: "NY" }, effectiveFrom: "2027-01-01" },
+      { type: "changeAttributes", employeeId: "e_bob", changes: { state: "NY" }, effectiveFrom: "2027-01-01", expectedVersion: 1 },
       "hr@acme",
     );
     expect(assignedIds(engine.resolve(["e_bob"], "2026-12-31")[0], "time_off_sick")).toEqual(["sick_ca"]);
@@ -41,11 +41,11 @@ describe("timeline & reconciliation", () => {
 
   it("previews exactly what executing would do, without saving anything", () => {
     const { engine, store } = setup();
-    const cmd = { type: "changeAttributes" as const, employeeId: "e_erin", changes: { country: "US", state: "CA" }, effectiveFrom: TODAY };
+    const cmd = { type: "changeAttributes" as const, employeeId: "e_erin", changes: { country: "US", state: "CA" }, effectiveFrom: TODAY, expectedVersion: 1 };
     const auditBefore = store.listAudit({ limit: 1000 }).length;
     const timelineBefore = JSON.stringify(engine.timeline("e_erin"));
 
-    const preview = engine.preview(cmd, "hr");
+    const preview = engine.preview(cmd, "hr").affected;
     expect(store.listAudit({ limit: 1000 }).length).toBe(auditBefore);
     expect(JSON.stringify(engine.timeline("e_erin"))).toBe(timelineBefore);
 
@@ -59,6 +59,7 @@ describe("timeline & reconciliation", () => {
         type: "updateRule",
         ruleId: "r_vac_tenure",
         effectiveFrom: "2027-01-01",
+        expectedVersion: 1,
         input: { name: "3+ years tenure get Vacation Plus", policyId: "vac_plus", priority: 20, condition: { attr: "tenureYears", op: "gte", value: 3 } },
       },
       "hr",
@@ -72,7 +73,7 @@ describe("timeline & reconciliation", () => {
 
   it("moves people off a policy when a rule is retired", () => {
     const { engine } = setup();
-    engine.execute({ type: "retireRule", ruleId: "r_app_oncall", effectiveFrom: "2027-03-01" }, "it");
+    engine.execute({ type: "retireRule", ruleId: "r_app_oncall", effectiveFrom: "2027-03-01", expectedVersion: 1 }, "it");
     expect(assignedIds(engine.resolve(["e_bob"], "2027-02-28")[0], "app_access")).toContain("app_pagerduty");
     expect(assignedIds(engine.resolve(["e_bob"], "2027-03-01")[0], "app_access")).not.toContain("app_pagerduty");
   });
@@ -81,7 +82,7 @@ describe("timeline & reconciliation", () => {
     const { engine } = setup();
     expect(assignedIds(engine.resolve(["e_erin"], "2027-02-01")[0], "compliance_training")).not.toContain("tr_harassment_mgr");
     const { affected } = engine.execute(
-      { type: "changeAttributes", employeeId: "e_bob", changes: { managerId: "e_erin" }, effectiveFrom: "2027-02-01" },
+      { type: "changeAttributes", employeeId: "e_bob", changes: { managerId: "e_erin" }, effectiveFrom: "2027-02-01", expectedVersion: 1 },
       "hr",
     );
     expect(affected.map((a) => a.employeeId)).toContain("e_erin");
@@ -90,8 +91,8 @@ describe("timeline & reconciliation", () => {
 
   it("carries a back-dated change into later versions unless they changed the same field", () => {
     const { engine, store } = setup();
-    engine.execute({ type: "changeAttributes", employeeId: "e_bob", changes: { state: "NY" }, effectiveFrom: "2027-01-01" }, "hr");
-    engine.execute({ type: "changeAttributes", employeeId: "e_bob", changes: { department: "Platform", state: "WA" }, effectiveFrom: TODAY }, "hr");
+    engine.execute({ type: "changeAttributes", employeeId: "e_bob", changes: { state: "NY" }, effectiveFrom: "2027-01-01", expectedVersion: 1 }, "hr");
+    engine.execute({ type: "changeAttributes", employeeId: "e_bob", changes: { department: "Platform", state: "WA" }, effectiveFrom: TODAY, expectedVersion: 2 }, "hr");
     const last = store.getEmployee("e_bob")!.versions.at(-1)!;
     expect(last.from).toBe("2027-01-01");
     expect(last.attributes).toMatchObject({ department: "Platform", state: "NY" });
@@ -108,7 +109,7 @@ describe("timeline & reconciliation", () => {
         },
       },
       "hr",
-    );
+    ).affected;
     const added = preview.changes.map((c) => (c.change === "added" ? c.segment.policyId : null));
     expect(added).toEqual(expect.arrayContaining(["ps_monthly", "hol_uk", "app_salesforce", "tr_security"]));
   });

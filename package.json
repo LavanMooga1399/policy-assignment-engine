@@ -11,7 +11,7 @@
     "test": "vitest run",
     "typecheck": "tsc && tsc -p web"
   },
-  "author": "",
+  "author": "Lavan Mooga",
   "license": "ISC",
   "dependencies": {
     "@hono/node-server": "^2.1.11",

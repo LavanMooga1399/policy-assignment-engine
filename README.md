@@ -1,6 +1,6 @@
 # Policy Assignment Engine
 
-**Candidate:** _[Your name]_
+**Candidate:** Lavan Mooga
 
 Define who gets which policy (pay schedules, time off, apps, trainings, benefits…), resolve every employee's policies on any date with deterministic conflict handling, explain *why*, and keep assignments correct as people, groups and rules change.
 

@@ -4,7 +4,7 @@
 
 Define who gets which policy (pay schedules, time off, apps, trainings, benefits…), resolve every employee's policies on any date with deterministic conflict handling, explain *why*, and keep assignments correct as people, groups and rules change.
 
-- **Demo video:** _[link]_
+- **Demo video:** [docs/demo/policy-assignment-engine-demo.mp4](docs/demo/policy-assignment-engine-demo.mp4) (4½ min, narrated; [chapters and how it was made](docs/demo/README.md))
 - **Development recording:** _[link]_
 
 ## Run it
@@ -93,6 +93,7 @@ web/           admin app (React + Vite), built into web/dist
 test/          vitest suites
 docs/design/   HLD, LLD, architecture
 docs/specs/    feature spec
+docs/demo/     demo video and the scripts that generate it
 ```
 `.claude/` and `docs/agent/` contain the AI-assistant setup (CLAUDE.md and playbooks) used during development.
 

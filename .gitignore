@@ -4,3 +4,11 @@ web/dist/
 coverage/
 *.log
 .env
+
+# demo video build outputs
+docs/demo/source/audio/
+docs/demo/source/frames/
+docs/demo/source/review/
+docs/demo/source/capture.json
+docs/demo/source/frames.txt
+docs/demo/source/*.mp4

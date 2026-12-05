@@ -4,7 +4,7 @@
 
 Define who gets which policy (pay schedules, time off, apps, trainings, benefits…), resolve every employee's policies on any date with deterministic conflict handling, explain *why*, and keep assignments correct as people, groups and rules change.
 
-- **Demo video:** [docs/demo/policy-assignment-engine-demo.mp4](docs/demo/policy-assignment-engine-demo.mp4) (4½ min, narrated)
+- **Demo video:** [Watch on Google Drive](https://drive.google.com/file/d/1hhLCeZ7wJdNRLMFz5vvZgG3fhgOmTim7/view?usp=sharing) (4½ min, narrated)
 - **Development recording:** _[link]_
 
 ## Run it
@@ -93,7 +93,6 @@ web/           admin app (React + Vite), built into web/dist
 test/          vitest suites
 docs/design/   HLD, LLD, architecture
 docs/specs/    feature spec
-docs/demo/     demo video
 ```
 
 ## Prototype shortcuts (deliberate)
